@@ -1,5 +1,7 @@
 # แผนย้ายฐานข้อมูล: Firebase → Cloudflare D1 + Workers
 
+> 📌 เอกสารนี้คือ **แผนและบันทึกประวัติการย้าย** Firebase → Cloudflare D1 (Phase 1–4 เสร็จหมดแล้ว) สถานะปัจจุบันของทั้งโปรเจกต์อยู่ที่ [`HANDOFF.md`](HANDOFF.md)
+
 > สถานะ: **Phase 1 (backend) และ Phase 2 (client) เสร็จแล้ว** — ดูหัวข้อ 12 และ 13 · Phase 3 ทดสอบรวมในเครื่องผ่านแล้ว (ยังไม่ได้ทดสอบกับ Cloudflare/Firebase จริง) · **Phase 4 (deploy): deploy ครั้งแรกสำเร็จแล้ว** (https://slip-budget.merlinmeow.workers.dev) — เหลือเพิ่ม Authorized domain ใน Firebase และทดสอบบนอุปกรณ์จริง
 > ตัดสินใจแล้ว: ใช้ **auth ทาง A** (Firebase Authentication เฉพาะส่วนล็อกอิน) และคงระบบล็อกอินเดิมไว้
 > เขียนไว้ให้ session ถัดไปหยิบไปทำต่อได้ทันที โดยไม่ต้องย้อนอ่านบทสนทนาเดิม

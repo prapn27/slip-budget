@@ -4,6 +4,8 @@
 
 > สถานะ: ย้ายฐานข้อมูลจาก Firestore ไป **Cloudflare D1 + Workers** แล้ว (Phase 1–3 ทดสอบกับ Auth Emulator + `wrangler dev` ในเครื่องแล้ว) · deploy ขึ้น Cloudflare แล้ว: https://slip-budget.merlinmeow.workers.dev · ดูแผนและสถานะที่ [`docs/PLAN-cloudflare-d1.md`](docs/PLAN-cloudflare-d1.md)
 
+> **จะทำต่อใน session อื่น? อ่าน [`docs/HANDOFF.md`](docs/HANDOFF.md) ก่อน** — สรุปความต้องการ สถานะ สถาปัตยกรรม คำสั่ง การ deploy กับดักที่เจอ และ backlog
+
 ## ฟีเจอร์
 
 - **บันทึกเอง:** รายรับหรือรายจ่าย ยอด วันเวลา หมวด บัญชี และ note ถ้า note ตรงกับกฎ จะเลือกหมวดให้อัตโนมัติ
