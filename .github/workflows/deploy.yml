@@ -1,5 +1,8 @@
 name: Deploy to Cloudflare
 
+# หัวข้อของแต่ละการรันในหน้า Actions (ถ้าไม่ตั้ง GitHub จะใช้ข้อความ commit)
+run-name: Deploy ${{ github.ref_name }} (${{ github.event_name }})
+
 on:
   push:
     branches: [main]
