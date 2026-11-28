@@ -10,6 +10,8 @@ export interface ParsedSlip {
   note: string;
   /** true = ไม่มีป้ายกำกับ "บันทึกช่วยจำ/หมายเหตุ" บนสลิป แอพเดา note จากข้อความท้ายสลิป (ควรให้ผู้ใช้ตรวจ) */
   noteGuessed: boolean;
+  /** เจอป้ายกำกับช่อง note บนสลิป (แม้ค่าจะว่างหรืออ่านไม่ออก) */
+  noteLabelSeen: boolean;
   bank: string | null;
 }
 
@@ -48,7 +50,11 @@ const BANK_PATTERNS: [RegExp, string][] = [
   [/cimb/i, 'ซีไอเอ็มบี'],
   [/kkp|เกียรตินาคิน/i, 'เกียรตินาคินภัทร'],
   [/lhbank|แลนด์แอนด์เฮ้าส์/i, 'แลนด์ แอนด์ เฮ้าส์'],
-  [/baac|ธ\.?ก\.?ส/i, 'ธ.ก.ส.']
+  [/baac|ธ\.?ก\.?ส/i, 'ธ.ก.ส.'],
+  [/governmentsavingsbank/i, 'ออมสิน'],
+  [/kasikorn/i, 'กสิกรไทย'],
+  [/siamcommercial/i, 'ไทยพาณิชย์'],
+  [/bangkokbank/i, 'กรุงเทพ']
 ];
 
 /** ชื่อธนาคารทั้งหมดที่ตัวอ่านสลิปอาจคืนค่า (ใช้ตรวจว่ามีชื่อภาษาอังกฤษครบ) */
@@ -107,6 +113,34 @@ export function cleanOcrText(text: string): string {
 }
 
 const compact = (s: string) => s.toLowerCase().replace(/\s+/g, '');
+
+function editDistance(a: string, b: string): number {
+  const dp: number[] = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = dp[0];
+    dp[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const tmp = dp[j];
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = tmp;
+    }
+  }
+  return dp[b.length];
+}
+
+/**
+ * ป้ายกำกับที่ขึ้นต้นบรรทัด (เทียบแบบตัดช่องว่าง) — ยอมให้ OCR อ่านเพี้ยนเล็กน้อย เช่น "บันทึกช่วยจำ" → "ปันทึกช่วยจำ"
+ * ป้ายสั้น (≤ 5 ตัว เช่น note/memo) ต้องตรงเป๊ะ เพื่อไม่ให้คำอื่นหลุดเข้ามา · คืนจำนวนตัวอักษร (แบบตัดช่องว่าง) ที่ป้ายยาว 0 = ไม่ตรง
+ */
+function labelPrefixLen(c: string, label: string): number {
+  if (c.startsWith(label)) return label.length;
+  const tol = label.length >= 10 ? 2 : label.length >= 6 ? 1 : 0;
+  if (!tol) return 0;
+  for (const len of [label.length, label.length - 1, label.length + 1]) {
+    if (len > 0 && c.length >= len && editDistance(c.slice(0, len), label) <= tol) return len;
+  }
+  return 0;
+}
 
 const AMOUNT_RE = /(\d{1,3}(?:,\d{3})+|\d+)\s?[.,]\s?(\d{2})(?!\d)/g;
 
@@ -172,6 +206,9 @@ function validDate(y: number, m: number, d: number): boolean {
   return dt.getMonth() === m - 1;
 }
 
+/** ยอมให้วันที่เลยเวลาปัจจุบันได้เล็กน้อย (นาฬิกาเครื่องคลาดเคลื่อน/เขตเวลา) */
+const FUTURE_TOLERANCE_MS = 3 * 24 * 60 * 60 * 1000;
+
 export function extractDate(lines: string[], now = new Date()): string | null {
   const text = lines.join('\n');
   let ymd: [number, number, number] | null = null;
@@ -206,7 +243,7 @@ export function extractDate(lines: string[], now = new Date()): string | null {
   }
   if (!ymd) return null;
 
-  const timeRe = /(\d{1,2})\s?:\s?(\d{2})(?::\d{2})?/;
+  const timeRe = /(\d{1,2})\s?:\s?(\d{2})(?::\d{2})?\s*([AaPp]\.?[Mm]\.?)?/;
   const timeRe2 = /(\d{1,2})\.(\d{2})\s*น/;
   const near = [lines[lineIdx], lines[lineIdx + 1] ?? '', lines[lineIdx - 1] ?? '', text];
   let hh = 0;
@@ -216,9 +253,15 @@ export function extractDate(lines: string[], now = new Date()): string | null {
     if (t && Number(t[1]) < 24 && Number(t[2]) < 60) {
       hh = Number(t[1]);
       mm = Number(t[2]);
+      const meridiem = (t[3] ?? '').toLowerCase(); // สลิปภาษาอังกฤษ (K PLUS): 10:22 AM / 03:45 PM
+      if (meridiem.startsWith('p') && hh < 12) hh += 12;
+      else if (meridiem.startsWith('a') && hh === 12) hh = 0;
       break;
     }
   }
+  // สลิปคือรายการที่เกิดขึ้นแล้ว: วันที่ในอนาคตเกินสมควร (เช่นปี 2569 ถูกอ่านเป็น 2669 → ค.ศ. 2126) ถือว่าอ่านผิด
+  const when = new Date(ymd[0], ymd[1] - 1, ymd[2], hh, mm).getTime();
+  if (ymd[0] < 2000 || when > now.getTime() + FUTURE_TOLERANCE_MS) return null;
   return `${ymd[0]}-${pad(ymd[1])}-${pad(ymd[2])}T${pad(hh)}:${pad(mm)}`;
 }
 
@@ -227,23 +270,41 @@ interface LabeledNote {
   value: string;
 }
 
+/**
+ * ตัด "ขยะท้าย note" ที่เกิดจากไอคอนข้างช่อง note ถูกอ่านเป็นตัวอักษร: โทเค็นท้ายที่เป็นสัญลักษณ์ล้วน
+ * หรือตัวอักษรเดี่ยวที่หน้าตาคล้ายเส้น/ขีด (i I l L j J) เช่น "กิน i" → "กิน", "test ©" → "test"
+ * ตัดเฉพาะโทเค็นที่คั่นด้วยช่องว่าง จึงไม่ทำลายเครื่องหมายที่เป็นส่วนของข้อความ เช่น "(ส่วนตัว)" หรือ "7-11"
+ */
+function cleanNoteTail(v: string): string {
+  let out = v.trim();
+  for (;;) {
+    const next = out.replace(/(?<=[\p{L}\p{N}])(?:\s+(?:[^\p{L}\p{N}\s]{1,3}|[iIlLjJ]))+$/u, '');
+    if (next === out) return out;
+    out = next.trim();
+  }
+}
+
 /** note ที่มีป้ายกำกับ เช่น "บันทึกช่วยจำ: ค่าข้าว" (found = เจอป้าย แม้ค่าว่างก็ไม่ต้องเดา) */
 function extractLabeledNote(lines: string[]): LabeledNote {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const c = compact(line);
-    const label = NOTE_LABELS.find((k) => c.startsWith(k));
-    if (!label) continue;
+    let matched = 0;
+    for (const k of NOTE_LABELS) {
+      matched = labelPrefixLen(c, k);
+      if (matched) break;
+    }
+    if (!matched) continue;
     // ตัดป้ายกำกับออก (ป้ายอาจมีช่องว่างแทรกจาก OCR)
     let seen = 0;
     let cut = 0;
-    for (let k = 0; k < line.length && seen < label.length; k++) {
+    for (let k = 0; k < line.length && seen < matched; k++) {
       if (!/\s/.test(line[k])) seen++;
       cut = k + 1;
     }
-    const rest = line.slice(cut).replace(/^[\s:：\-–]+/, '').trim();
+    const rest = cleanNoteTail(line.slice(cut).replace(/^[\s:：\-–]+/, ''));
     if (rest) return { found: true, value: rest };
-    const next = (lines[i + 1] || '').trim();
+    const next = cleanNoteTail((lines[i + 1] || '').trim());
     if (next && !STOP_LABELS.some((s) => compact(next).startsWith(s))) return { found: true, value: next };
     return { found: true, value: '' };
   }
@@ -258,7 +319,8 @@ const REF_LABELS = [
   'เลขที่รายการ', 'รหัสอ้างอิง', 'เลขที่อ้างอิง', 'หมายเลขอ้างอิง', 'รหัสรายการ',
   'transactionid', 'transactionno', 'transactionref', 'refno', 'reference'
 ];
-const KNOWN_FIELD_WORDS = ['ค่าธรรมเนียม', 'จำนวน', 'ยอดเงิน', 'วันที่', 'สแกน', 'ตรวจสอบ', 'fee', 'amount', 'scan', 'verify', 'date'];
+// หมายเหตุ: คำว่า สแกน/ตรวจสอบ ไม่นับเป็น "ช่องข้อมูล" เพราะเป็นข้อความท้ายสลิป (FOOTER_JUNK) — ถ้านับ จุดเริ่มเดา note จะเลื่อนไปอยู่หลังท้ายสลิป
+const KNOWN_FIELD_WORDS = ['ค่าธรรมเนียม', 'จำนวน', 'ยอดเงิน', 'วันที่', 'fee', 'amount', 'date'];
 const FOOTER_JUNK = ['สแกน', 'ตรวจสอบ', 'ขอบคุณ', 'แชร์', 'บันทึกรูป', 'scan', 'verify', 'thankyou', 'saveslip', 'share'];
 const KEEP = /[\p{L}\p{N}\p{M}]/u;
 const EDGE_JUNK = /^[^\p{L}\p{N}\p{M}]+|[^\p{L}\p{N}\p{M}]+$/gu;
@@ -287,11 +349,20 @@ function guessNote(lines: string[]): string {
   const parts: string[] = [];
   for (const raw of lines.slice(last + 1)) {
     const line = raw.replace(EDGE_JUNK, '').trim(); // ตัดสัญลักษณ์ขยะที่ขอบ เช่นไอคอนกระดาษบินที่ถูกอ่านเป็นตัวอักษร
-    if (!line || !KEEP.test(line.replace(/[\p{M}]/gu, ''))) continue;
+    const letters = line.replace(/[\p{M}\s]/gu, '');
+    if (!letters || !KEEP.test(letters)) continue;
+    // บรรทัดที่เต็มไปด้วยสัญลักษณ์ (ลาย/ไอคอนที่ถูกอ่านเป็นตัวอักษร) ไม่ใช่ note — วัดจากบรรทัดดิบ ก่อนตัดขอบ
+    // ไม่งั้น "5 — - - [=];" จะเหลือแค่ "5" แล้วหลุดเข้ามาเป็น note
+    const rawChars = raw.replace(/[\p{M}\s]/gu, '');
+    if ((rawChars.match(/[\p{L}\p{N}]/gu) ?? []).length / Math.max(1, rawChars.length) < 0.6) continue;
     const c = compact(line);
-    if (FOOTER_JUNK.some((k) => c.includes(k))) continue;
+    if (NOTE_LABELS.some((k) => labelPrefixLen(c, k))) continue; // ป้ายของช่อง note เอง ไม่ใช่ค่า
+    if (FOOTER_JUNK.some((k) => c.includes(k))) {
+      if (parts.length) break; // ข้อความท้ายสลิปมาแล้ว ที่เหลือหลังจากนี้ไม่ใช่ note
+      continue;
+    }
     parts.push(line);
-    if (parts.length >= 3) break;
+    if (parts.length >= 2) break;
   }
   return parts.join(' ').slice(0, 200);
 }
@@ -315,8 +386,47 @@ export function parseSlipText(text: string, now = new Date()): ParsedSlip {
     date: extractDate(lines, now),
     note,
     noteGuessed: !labeled.found && note !== '',
+    noteLabelSeen: labeled.found,
     bank: detectBank(cleaned)
   };
+}
+
+/** note ที่ดูเป็นข้อความจริง (มีตัวอักษร/ตัวเลขอย่างน้อยหนึ่งตัว ไม่ใช่แค่สัญลักษณ์ขยะจาก OCR) */
+export function isPlausibleNote(note: string): boolean {
+  return /[\p{L}\p{N}]/u.test(note.replace(/\p{M}/gu, ''));
+}
+
+/** คะแนนความครบถ้วนของผลอ่านหนึ่งรอบ — ใช้เลือกรอบที่ดีที่สุด */
+export function scoreSlip(p: ParsedSlip): number {
+  return (
+    (p.amount != null ? 2 : 0) +
+    (p.date != null ? 2 : 0) +
+    (isPlausibleNote(p.note) ? (p.noteGuessed ? 0.5 : 1) : 0) +
+    (p.bank ? 0.5 : 0)
+  );
+}
+
+/** ครบพอที่จะหยุดลองวิธีอื่น: มียอดและวันที่ และถ้าเจอป้าย note ค่าต้องอ่านออก (สลิปที่ไม่มี note ไม่ต้องรอ note) */
+export function isCompleteSlip(p: ParsedSlip): boolean {
+  return p.amount != null && p.date != null && (!p.noteLabelSeen || isPlausibleNote(p.note));
+}
+
+/** รวมผลหลายรอบ: ใช้รอบที่คะแนนสูงสุดเป็นหลัก แล้วเติมเฉพาะช่องที่ว่างจากรอบอื่น (ไม่เขียนทับค่าที่มีแล้ว) */
+export function mergeSlips(list: ParsedSlip[]): ParsedSlip {
+  if (!list.length) throw new Error('mergeSlips: no results');
+  const sorted = [...list].sort((a, b) => scoreSlip(b) - scoreSlip(a));
+  const out = { ...sorted[0] };
+  for (const o of sorted.slice(1)) {
+    if (out.amount == null && o.amount != null) out.amount = o.amount;
+    if (out.date == null && o.date != null) out.date = o.date;
+    if (!out.bank && o.bank) out.bank = o.bank;
+    if (!isPlausibleNote(out.note) && isPlausibleNote(o.note)) {
+      out.note = o.note;
+      out.noteGuessed = o.noteGuessed;
+      out.noteLabelSeen = out.noteLabelSeen || o.noteLabelSeen;
+    }
+  }
+  return out;
 }
 
 /** อ่าน QR มาตรฐานสลิปโอนเงินไทย (TLV): tag 00 → {00: API id, 01: รหัสธนาคาร, 02: เลขอ้างอิง} */

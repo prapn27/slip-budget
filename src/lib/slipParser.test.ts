@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { parseSlipText, parseSlipQr, slipRefFromQr, cleanOcrText } from './slipParser';
+import { parseSlipText, parseSlipQr, slipRefFromQr, cleanOcrText, isCompleteSlip, isPlausibleNote, mergeSlips, scoreSlip, type ParsedSlip } from './slipParser';
 import { matchCategory, normalizeText, parseKeywords } from './categorize';
 import type { Category } from './types';
 
@@ -30,14 +30,14 @@ xxx-x-x1234-x
 
   it('อ่านสลิปที่ OCR แทรกช่องว่างและป้าย note อยู่คนละบรรทัด', () => {
     const text = `จ่ายบิลสำเร็จ
-3 ม . ค . 2570 - 09:05
+3 ม . ค . 2569 - 09:05
 จํา นวน เงิน
 89.50
 บันทึก ช่วย จํา
 กา แฟ`;
     const r = parseSlipText(text, NOW);
     expect(r.amount).toBe(89.5);
-    expect(r.date).toBe('2027-01-03T09:05');
+    expect(r.date).toBe('2026-01-03T09:05');
     expect(r.note).toBe('กาแฟ');
   });
 
@@ -54,9 +54,9 @@ Memo: rent`;
   });
 
   it('ไม่มี note ก็ไม่พัง', () => {
-    const r = parseSlipText('จำนวนเงิน 500.00 บาท\n01/12/2569 10:00', NOW);
+    const r = parseSlipText('จำนวนเงิน 500.00 บาท\n01/11/2569 10:00', NOW);
     expect(r.amount).toBe(500);
-    expect(r.date).toBe('2026-12-01T10:00');
+    expect(r.date).toBe('2026-11-01T10:00');
     expect(r.note).toBe('');
   });
 
@@ -109,9 +109,9 @@ const MAKE_SLIP = `—-—   ๐   (=
 โอนเงินสําเร็จ                      make
 23 พ.ุย. 2569 11:15                                       ศกด
  นาย ก ทดสอบ
-0๐๐5๓28971-%
+0๐๐5๓00001-%
  นาง ข ตัวอย่าง ils
-XXX-X-X9978-x
+XXX-X-X0000-x
 จํานวน
 1.00 vn
 ค่าธรรมเนียม
@@ -158,13 +158,13 @@ describe('สลิปที่ช่อง note ไม่มีป้ายก�
   });
 
   it('มีป้ายกำกับแต่ค่าว่าง → ไม่เดา', () => {
-    const r = parseSlipText('จำนวน\n50.00 บาท\n01/12/2569 10:00\nบันทึกช่วยจำ:\n');
+    const r = parseSlipText('จำนวน\n50.00 บาท\n01/11/2569 10:00\nบันทึกช่วยจำ:\n');
     expect(r.note).toBe('');
     expect(r.noteGuessed).toBe(false);
   });
 
   it('มีป้ายกำกับ → ใช้ค่าจากป้าย ไม่ใช่การเดา', () => {
-    const r = parseSlipText('จำนวน 50.00 บาท\nบันทึกช่วยจำ: ค่าข้าว\n01/12/2569 10:00\nเลขที่รายการ: 012345678abcdefghiJK\nข้อความอื่น');
+    const r = parseSlipText('จำนวน 50.00 บาท\nบันทึกช่วยจำ: ค่าข้าว\n01/11/2569 10:00\nเลขที่รายการ: 012345678abcdefghiJK\nข้อความอื่น');
     expect(r.note).toBe('ค่าข้าว');
     expect(r.noteGuessed).toBe(false);
   });
@@ -177,7 +177,7 @@ describe('วันที่ที่ OCR อ่านชื่อเดือ�
   it('สระ/วรรณยุกต์แทรกผิดที่', () => {
     expect(d('23 พ.ุย. 2569')).toBe('2026-11-23T09:30');
     expect(d('5 ม.ิ.ย. 2569')).toBe('2026-06-05T09:30');
-    expect(d('1 ธ.ั.ค. 2569')).toBe('2026-12-01T09:30');
+    expect(d('1 ต.ั.ค. 2569')).toBe('2026-10-01T09:30');
   });
 
   it('ชื่อเดือนที่ถูกต้องยังอ่านได้เหมือนเดิม รวมคู่ที่ตัดสระแล้วซ้ำกัน (ม.ค. กับ มี.ค.)', () => {
@@ -200,5 +200,209 @@ describe('QR ของสลิป KBank จริง', () => {
     expect(qr.bankCode).toBe('004');
     expect(qr.transRef).toBe('ABCDEFGHIJ0123456789');
     expect(slipRefFromQr(qr)).toBe('004:ABCDEFGHIJ0123456789');
+  });
+});
+
+
+// ---------- สลิปจริง 3 แบบ (ข้อความ OCR จริง ปรับชื่อ/เลขบัญชี/เลขรายการเป็นข้อมูลสมมติ) ----------
+const NOW28 = new Date(2026, 10, 28, 12, 0);
+
+// K PLUS ภาษาอังกฤษ: พื้นหลังไล่สีมีรูปแมว ต้องอ่านด้วยรูปที่ผ่านการปรับคอนทราสต์ · ป้าย "Memo:" ค่าอยู่บรรทัดเดียวกัน · เวลา AM/PM
+const KPLUS = `ก๑ Transfer Completed       I<+
+28 Nov 26 10:22 AM
+ MS. SAMPLE NAME    |
+KBank
+$7  XXX-X-X1111-%           y. pe |
+Sample Receiver &%
+m7  GSB  :
+|     XXX-X-X2222-XxX         |      "a  |
+33 Amount                 38 i!   1  |
+LL          8,000.00 sang
+"Fee:
+ ๐      0.00 Bah
+Transaction ID:
+012345678901ABC00001 Y verity stip
+Memo: Saving`;
+
+// MyMo by GSB: ป้าย "Note" อยู่บรรทัดเดียว ค่าอยู่บรรทัดถัดไป · ยอดอยู่บรรทัดถัดจาก "Amount" · วันที่ตัวพิมพ์ใหญ่ · ไม่มีคำว่าบาท
+const MYMO = `PromptPay Transfer Successful
+
+Amount
+
+1.00
+
+0.00 Fee
+REF: 123456789012I000001A1234
+28 NOV 2026 10:33
+
+From
+นางสาว ตัวอย่าง ทดสอบ
+Government Savings Bank
+0203xxxx0000
+
+To
+
+MS. SAMPLE RECEIVER
+PromptPay
+
+XXx-xxx-0000
+
+Note
+กิน i
+-- 4> ” เโ๊ไ0ส07
+QR Code
+
+Scan this QR Code to check the
+transactional information
+
+๓`;
+
+// SCB Easy: OCR อ่าน "บันทึกช่วยจำ" เป็น "ปันทึกช่วยจํา" (บ→ป) และมีขยะหลัง note + ข้อความท้ายสลิป
+const SCB = `-- i iis
+@ โอนเงินสําเร็จ
+28 พ.ย. 2569 - 10:33
+รหัสอ้างอิง: 202611280AbCdEfGhIjKlMnO
+
+จาก                           @ 0.ส.ตัวอย่าง ท.
+
+XXX-XXX000-0
+ไปยัง                        @ u.a. ตัวอย่าง ทดสอบ
+
+%-0000
+จํานวนเงิน                             1.00
+ปันทึกช่วยจํา
+กิน
+ชรต
+5 —       -   - ad      [=]; ไว [=]
+ผู้รับเงินสามารถสแกนคิวอาร์โค้ดน์เพือ         :    ท
+-                 of
+
+ตรวจสอบสถานะการโอนเงิน             =       .`;
+
+describe('สลิปจริง: K PLUS (อังกฤษ, Memo)', () => {
+  it('อ่านยอด วันเวลา (AM) note ธนาคาร', () => {
+    const r = parseSlipText(KPLUS, NOW28);
+    expect(r).toMatchObject({ amount: 8000, date: '2026-11-28T10:22', note: 'Saving', noteGuessed: false, noteLabelSeen: true, bank: 'กสิกรไทย' });
+  });
+
+  it('เวลา AM/PM: PM บวก 12, 12 AM = 00, 12 PM = 12', () => {
+    const t = (hhmm: string) => parseSlipText(`28 Nov 26 ${hhmm}\nAmount: 5.00 Baht`, NOW28).date;
+    expect(t('03:45 PM')).toBe('2026-11-28T15:45');
+    expect(t('12:05 AM')).toBe('2026-11-28T00:05');
+    expect(t('12:30 PM')).toBe('2026-11-28T12:30');
+    expect(t('11:59 pm')).toBe('2026-11-28T23:59');
+    expect(t('09:10')).toBe('2026-11-28T09:10'); // ไม่มี AM/PM = 24 ชั่วโมงตามเดิม
+  });
+});
+
+describe('สลิปจริง: MyMo by GSB (ป้าย Note แยกบรรทัด)', () => {
+  it('อ่านยอดที่อยู่ใต้คำว่า Amount, วันที่ตัวพิมพ์ใหญ่, note ที่อยู่บรรทัดถัดจาก Note', () => {
+    const r = parseSlipText(MYMO, NOW28);
+    expect(r).toMatchObject({ amount: 1, date: '2026-11-28T10:33', note: 'กิน', noteGuessed: false, noteLabelSeen: true, bank: 'ออมสิน' });
+  });
+
+  it('ถ้ายอดตัวใหญ่ถูกข้ามไป จะไม่หยิบ 0.00 (ค่าธรรมเนียม) มาเป็นยอด', () => {
+    const r = parseSlipText(MYMO.replace('\n1.00\n', '\n'), NOW28);
+    expect(r.amount).toBeNull();
+  });
+});
+
+describe('ขยะท้าย note จากไอคอนข้างช่อง note', () => {
+  const t = (note: string) => parseSlipText(`จำนวนเงิน 1.00\n28 พ.ย. 2569 10:33\nNote\n${note}`, NOW28).note;
+
+  it('ตัดตัวอักษรเดี่ยวคล้ายขีดและสัญลักษณ์ที่ท้ายออก (ที่เจอจริง: "กิน i" ในสลิป MyMo)', () => {
+    expect(t('กิน i')).toBe('กิน');
+    expect(t('กิน |')).toBe('กิน');
+    expect(t('test ©')).toBe('test');
+    expect(t('test > —')).toBe('test');
+    expect(parseSlipText('Memo: Saving ©', NOW28).note).toBe('Saving');
+  });
+
+  it('ไม่ตัดเครื่องหมายที่เป็นส่วนของข้อความจริง', () => {
+    expect(t('(ส่วนตัว)')).toBe('(ส่วนตัว)');
+    expect(t('7-11')).toBe('7-11');
+    expect(t('ค่าข้าว 50')).toBe('ค่าข้าว 50');
+    expect(t('ซื้อของ item')).toBe('ซื้อของ item'); // คำที่ลงท้ายด้วย i แต่ไม่ใช่ตัวเดี่ยว
+    expect(t('Plan B')).toBe('Plan B');
+  });
+});
+
+describe('สลิปจริง: SCB Easy (ป้ายถูกอ่านเพี้ยน)', () => {
+  it('จับ "ปันทึกช่วยจำ" เป็นป้าย note ได้ และไม่หยิบขยะท้ายสลิปมาปน', () => {
+    const r = parseSlipText(SCB, NOW28);
+    expect(r).toMatchObject({ amount: 1, date: '2026-11-28T10:33', note: 'กิน', noteGuessed: false, noteLabelSeen: true });
+  });
+
+  it('ป้ายเพี้ยนอื่น ๆ ที่เห็นบ่อย ยังจับได้ แต่คำสั้น ๆ ที่ไม่ใช่ป้ายไม่ถูกจับ', () => {
+    for (const label of ['ปันทึกช่วยจำ', 'บันทึกช่วยจา', 'บนทึกช่วยจำ', 'บันทึก ช่วย จำ', 'บันทึกช่วยจํา']) {
+      expect(parseSlipText(`จำนวนเงิน 1.00\n28 พ.ย. 2569 10:33\n${label}\nกิน`, NOW28).note, label).toBe('กิน');
+    }
+    // "ข้อความ" ต้องตรง ไม่ใช่ทุกคำที่คล้าย
+    expect(parseSlipText('จำนวนเงิน 1.00\n28 พ.ย. 2569 10:33\nข้อมูล\nกิน', NOW28).noteLabelSeen).toBe(false);
+  });
+});
+
+describe('วันที่ที่เป็นไปไม่ได้', () => {
+  it('ปีที่ OCR อ่านผิดจนได้วันที่ในอนาคตไกล → อ่านไม่ได้ (null) แทนที่จะได้ปี 2126', () => {
+    expect(parseSlipText('28 พ.ย. 2669 - 10:33\nจำนวนเงิน 1.00', NOW28).date).toBeNull();
+    expect(parseSlipText('28 พ.ย. 2569 - 10:33\nจำนวนเงิน 1.00', NOW28).date).toBe('2026-11-28T10:33');
+  });
+
+  it('ยอมให้เลยเวลาปัจจุบันได้ไม่เกิน 3 วัน (นาฬิกาเครื่องคลาด) แต่เกินแล้วไม่รับ', () => {
+    expect(parseSlipText('30 พ.ย. 2569 08:00\nจำนวนเงิน 1.00', NOW28).date).toBe('2026-11-30T08:00');
+    expect(parseSlipText('5 ธ.ค. 2569 08:00\nจำนวนเงิน 1.00', NOW28).date).toBeNull();
+  });
+});
+
+describe('การเดา note ที่ไม่มีป้ายกำกับ — ไม่หยิบขยะ', () => {
+  const NOLABEL = (tail: string) => `28 พ.ย. 2569 10:33\nจำนวน 1.00 บาท\nเลขที่รายการ: 012345678abcdefghiJK${tail}`;
+
+  it('หยุดที่ข้อความท้ายสลิปหลังได้ note แล้ว และข้ามบรรทัดสัญลักษณ์ล้วน', () => {
+    expect(parseSlipText(NOLABEL('\n5 — - - [=];\ntest\nผู้รับเงินสามารถสแกนคิวอาร์โค้ด\nขยะอื่น'), NOW28).note).toBe('test');
+  });
+
+  it('เอาไม่เกิน 2 บรรทัด', () => {
+    expect(parseSlipText(NOLABEL('\nบรรทัดหนึ่ง\nบรรทัดสอง\nบรรทัดสาม'), NOW28).note).toBe('บรรทัดหนึ่ง บรรทัดสอง');
+  });
+});
+
+describe('คะแนน/รวมผลหลายรอบอ่าน', () => {
+  const base: ParsedSlip = { amount: null, date: null, note: '', noteGuessed: false, noteLabelSeen: false, bank: null };
+
+  it('isPlausibleNote: ต้องมีตัวอักษรหรือตัวเลข ไม่ใช่สัญลักษณ์ล้วน', () => {
+    expect(isPlausibleNote('กิน')).toBe(true);
+    expect(isPlausibleNote('test 1')).toBe(true);
+    for (const bad of ['', '—', '> —', '๋', '  ']) expect(isPlausibleNote(bad), bad).toBe(false);
+  });
+
+  it('isCompleteSlip: ต้องมียอด+วันที่ · เจอป้าย note แล้วค่าต้องอ่านออก · ไม่เจอป้ายไม่ต้องรอ note', () => {
+    const ok = { ...base, amount: 1, date: '2026-11-28T10:33' };
+    expect(isCompleteSlip(ok)).toBe(true);
+    expect(isCompleteSlip({ ...ok, amount: null })).toBe(false);
+    expect(isCompleteSlip({ ...ok, date: null })).toBe(false);
+    expect(isCompleteSlip({ ...ok, noteLabelSeen: true, note: '—' })).toBe(false);
+    expect(isCompleteSlip({ ...ok, noteLabelSeen: true, note: 'กิน' })).toBe(true);
+  });
+
+  it('scoreSlip: note ที่ได้จากป้ายมีค่ามากกว่าที่เดา', () => {
+    const a = { ...base, amount: 1, date: 'x', note: 'กิน', noteLabelSeen: true };
+    expect(scoreSlip(a)).toBeGreaterThan(scoreSlip({ ...a, noteGuessed: true, noteLabelSeen: false }));
+    expect(scoreSlip({ ...a, bank: 'กสิกรไทย' })).toBeGreaterThan(scoreSlip(a));
+  });
+
+  it('mergeSlips: ใช้รอบที่คะแนนสูงสุดเป็นหลัก เติมเฉพาะช่องที่ว่างจากรอบอื่น ไม่เขียนทับ', () => {
+    const best = { ...base, amount: 1, date: '2026-11-28T10:33', note: '—', noteLabelSeen: true };
+    const other = { ...base, amount: 999, date: '2020-01-01T00:00', note: 'กิน', noteLabelSeen: true, bank: 'ออมสิน' };
+    const m = mergeSlips([other, { ...best, amount: 1 }].map((x, i) => (i === 0 ? { ...x, date: null, amount: null } : x)));
+    expect(m.amount).toBe(1);
+    expect(m.date).toBe('2026-11-28T10:33');
+    expect(m.note).toBe('กิน'); // note ของรอบหลักอ่านไม่ออก → ใช้ของรอบอื่น
+    expect(m.bank).toBe('ออมสิน');
+    expect(() => mergeSlips([])).toThrow();
+    // ไม่เขียนทับค่าที่มีแล้ว (รอบหลักคะแนนสูงกว่า แม้อีกรอบมียอด/วันที่คนละค่า)
+    const keep = mergeSlips([{ ...base, amount: 999, date: '2020-01-01T00:00' }, { ...best, note: 'ok' }]);
+    expect(keep.amount).toBe(1);
+    expect(keep.date).toBe('2026-11-28T10:33');
+    expect(keep.note).toBe('ok');
   });
 });

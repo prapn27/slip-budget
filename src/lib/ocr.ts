@@ -1,6 +1,8 @@
-import { createWorker, type Worker, type LoggerMessage } from 'tesseract.js';
+import { createWorker, PSM, type Worker, type LoggerMessage } from 'tesseract.js';
 import jsQR from 'jsqr';
-import { parseSlipText, parseSlipQr, slipRefFromQr, BANK_CODES, type ParsedSlip } from './slipParser';
+import { toGray, toRgba, type Gray, type Psm } from './imageprep';
+import { BANK_CODES, parseSlipQr, slipRefFromQr, type ParsedSlip } from './slipParser';
+import { readFromGray } from './slipReader';
 
 let workerPromise: Promise<Worker> | null = null;
 let progressListener: ((m: LoggerMessage) => void) | null = null;
@@ -31,59 +33,61 @@ export interface SlipResult extends ParsedSlip {
   rawText: string;
 }
 
-async function fileToCanvas(file: Blob): Promise<HTMLCanvasElement> {
+const MAX_WIDTH = 1400;
+
+/** รูป → ภาพสีเทา (ย่อให้กว้างไม่เกิน 1400px เพื่อความเร็ว) */
+async function decodeToGray(file: Blob): Promise<Gray> {
   const bmp = await createImageBitmap(file);
-  const maxW = 1400;
-  const scale = bmp.width > maxW ? maxW / bmp.width : 1;
+  const scale = bmp.width > MAX_WIDTH ? MAX_WIDTH / bmp.width : 1;
   const canvas = document.createElement('canvas');
   canvas.width = Math.round(bmp.width * scale);
   canvas.height = Math.round(bmp.height * scale);
   const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
   ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
   bmp.close();
-  return canvas;
-}
-
-function readQr(canvas: HTMLCanvasElement): string | null {
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const code = jsQR(img.data, img.width, img.height, { inversionAttempts: 'attemptBoth' });
-  if (!code) return null;
-  // ระบาย QR เป็นสีขาว กัน OCR อ่านลาย QR เป็นตัวอักษรขยะต่อท้ายข้อความข้าง ๆ
-  const { topLeftCorner: a, topRightCorner: b, bottomLeftCorner: c, bottomRightCorner: d } = code.location;
-  const xs = [a.x, b.x, c.x, d.x];
-  const ys = [a.y, b.y, c.y, d.y];
-  const pad = (Math.max(...xs) - Math.min(...xs)) * 0.12;
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(Math.min(...xs) - pad, Math.min(...ys) - pad, Math.max(...xs) - Math.min(...xs) + pad * 2, Math.max(...ys) - Math.min(...ys) + pad * 2);
-  return code.data || null;
-}
-
-function toGrayscale(canvas: HTMLCanvasElement) {
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const d = img.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-    d[i] = d[i + 1] = d[i + 2] = g;
-  }
-  ctx.putImageData(img, 0, 0);
-}
-
-/** อ่านสลิป 1 รูป: QR (กันซ้ำ) + OCR ข้อความ → ยอด วันที่ note ธนาคาร รูปไม่ถูกเก็บหรืออัปโหลด */
-export async function readSlip(file: Blob): Promise<SlipResult> {
-  const canvas = await fileToCanvas(file);
-  const qrRaw = readQr(canvas);
-  toGrayscale(canvas);
-  const worker = await getOcrWorker();
-  const { data } = await worker.recognize(canvas);
+  const data = ctx.getImageData(0, 0, canvas.width, canvas.height);
+  const gray = toGray(data.data, canvas.width, canvas.height);
   canvas.width = canvas.height = 0; // คืนหน่วยความจำ
-  const parsed = parseSlipText(data.text);
+  return gray;
+}
+
+const PSM_OF: Record<Psm, PSM> = { auto: PSM.AUTO, block: PSM.SINGLE_BLOCK, sparse: PSM.SPARSE_TEXT };
+
+async function recognize(img: Gray, psm: Psm): Promise<string> {
+  const worker = await getOcrWorker();
+  await worker.setParameters({ tessedit_pageseg_mode: PSM_OF[psm] });
+  const canvas = document.createElement('canvas');
+  canvas.width = img.w;
+  canvas.height = img.h;
+  canvas.getContext('2d')!.putImageData(new ImageData(toRgba(img) as Uint8ClampedArray<ArrayBuffer>, img.w, img.h), 0, 0);
+  try {
+    const { data } = await worker.recognize(canvas);
+    return data.text;
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
+/**
+ * อ่านสลิป 1 รูป: QR (กันซ้ำ+ระบุธนาคาร) + OCR ข้อความ → ยอด วันที่ note ธนาคาร
+ * ถ้ารอบแรกอ่านไม่ครบ จะลองวิธีเตรียมรูปอื่นต่อ (onPass บอกรอบที่กำลังทำ) · รูปไม่ถูกเก็บหรืออัปโหลด
+ */
+export async function readSlip(file: Blob, onPass?: (pass: number, total: number) => void): Promise<SlipResult> {
+  const gray = await decodeToGray(file);
+  const out = await readFromGray(
+    gray,
+    {
+      decodeQr: (img) => jsQR(toRgba(img) as Uint8ClampedArray<ArrayBuffer>, img.w, img.h, { inversionAttempts: 'attemptBoth' }),
+      recognize
+    },
+    { onPass }
+  );
+  const parsed = { ...out.parsed };
   let slipRef: string | null = null;
-  if (qrRaw) {
-    const qr = parseSlipQr(qrRaw);
+  if (out.qrRaw) {
+    const qr = parseSlipQr(out.qrRaw);
     slipRef = slipRefFromQr(qr);
     if (qr.bankCode && BANK_CODES[qr.bankCode]) parsed.bank = BANK_CODES[qr.bankCode];
   }
-  return { ...parsed, slipRef, rawText: data.text };
+  return { ...parsed, slipRef, rawText: out.rawText };
 }

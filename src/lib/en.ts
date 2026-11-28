@@ -126,6 +126,7 @@ export const EN: Record<string, string> = {
   "ดูทั้งหมด": "View all",
   "ยังไม่มีรายการในเดือนนี้ — กด + เพื่อเพิ่ม": "No transactions this month — tap + to add one",
   "กำลังอ่านข้อความ {p}%": "Reading text {p}%",
+  "ลองอ่านอีกวิธี (รอบที่ {pass})": "Trying another reading method (pass {pass})",
   "กำลังเตรียม OCR (ครั้งแรกต้องดาวน์โหลด ~ไม่กี่ MB) {p}%": "Preparing OCR (the first time downloads a few MB) {p}%",
   "อ่านสลิปไม่สำเร็จ: ": "Could not read the slip: ",
   "อ่านไม่ได้ — ครั้งแรกต้องต่ออินเทอร์เน็ตเพื่อดาวน์โหลด OCR": "Could not read — the first time needs internet to download OCR",

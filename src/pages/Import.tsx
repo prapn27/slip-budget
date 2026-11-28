@@ -92,7 +92,10 @@ export default function Import() {
         if (!next) break;
         patch(next.key, { status: 'reading' });
         try {
-          const r = await readSlip(next.file!);
+          const r = await readSlip(next.file!, (pass) => {
+            // รอบแรกแสดงความคืบหน้าของ OCR ตามปกติ · ตั้งแต่รอบ 2 = อ่านรอบแรกไม่ครบ ลองวิธีเตรียมรูปอื่น
+            if (pass > 1) setProgress(tt('ลองอ่านอีกวิธี (รอบที่ {pass})', { pass }));
+          });
           const existing = data.transactions;
           const batchRefs = itemsRef.current.filter((i) => i.key !== next.key && i.result?.slipRef).map((i) => i.result!.slipRef);
           let dup: Item['dup'] = 'none';
