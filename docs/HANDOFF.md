@@ -17,7 +17,7 @@
 | **แอพที่ใช้งานอยู่** | https://slip-budget.merlinmeow.workers.dev (Cloudflare Worker + D1) |
 | **โค้ด** | https://github.com/prapn27/slip-budget · branch `main` (push เข้า `main` = deploy อัตโนมัติ) |
 | **Stack** | React 19 + TypeScript + Vite · Dexie (IndexedDB) · Cloudflare Workers (Hono) + D1 · Firebase Auth (เฉพาะล็อกอิน) · Tesseract.js + jsQR · Chart.js |
-| **เทสต์** | 150 เทสต์ผ่าน (`npm test`) + e2e แบบ ad-hoc ผ่าน (ดูหัวข้อ 11) |
+| **เทสต์** | 184 เทสต์ผ่าน (`npm test`) + e2e แบบ ad-hoc ผ่าน (ดูหัวข้อ 11) |
 
 ---
 
@@ -96,6 +96,7 @@
 | `shared/schema.ts` | **สัญญา `/api/sync`** (zod) ใช้ร่วมกันทั้งแอพและ Worker · `shared/defaults.ts` หมวดตั้งต้น |
 | `worker/` | `index.ts` (Hono), `auth.ts`, `sync.ts`, `bootstrap.ts`, `purge.ts`, `tables.ts` (map ฟิลด์ camelCase↔snake_case) |
 | `migrations/0001_init.sql` | schema ของ D1 |
+| `migrations/0002_savings.sql` | ตาราง `pots`, `pot_entries` (เงินออม) — CI รัน `d1 migrations apply --remote` ก่อน deploy Worker ให้เอง |
 | `src/pages/*`, `src/components/*` | หน้าจอ (Dashboard, Transactions, Import, Reports, Settings, CategoriesAdmin, Accounts, Login) |
 
 ---
@@ -111,6 +112,15 @@
 **ฟิลด์ฝั่ง client** อยู่ที่ `src/lib/types.ts` (`Transaction`: type, amount, date `YYYY-MM-DDTHH:mm`, categoryId, accountId, note, source `manual|slip`, slipRef, bank, createdAt, updatedAt) — `order` ในแอพ = `ord` ใน D1
 
 ---
+
+### เงินออม (savings) — เพิ่มทีหลัง
+- ตาราง sync เพิ่มอีก 2: `pots` (name, icon, color, keywords, target, order) และ `potEntries` (potId, kind `in|out|value`, amount, date `YYYY-MM-DD`, note, source, slipRef, bank) — รวม 6 ตารางใน `TABLE_NAMES` (`shared/schema.ts`)
+- ยอดกอง = ผลรวม ฝาก−ถอน แต่รายการ `value` (อัปเดตมูลค่า) ตั้งมูลค่าใหม่ แล้วฝาก/ถอนหลังจากนั้นบวกลบต่อ · เงินต้น = ฝาก−ถอน (`src/lib/savings.ts`)
+- สลิปซ้ำตรวจข้าม `transactions` และ `pot_entries` (`SLIP_TABLES` ใน `worker/tables.ts`); หน้า Import ตรวจ slipRef ทั้งสองที่
+- `chooseTarget` (`src/lib/categorize.ts`): note ตรง keyword กอง → เสนอเป็นเงินออม ถ้าคะแนนมากกว่าหรือเท่าหมวด
+- งบ query ต่อ request worst-case ≈ 47 (ลิมิตฟรี 50) — มีเทสต์ใน `worker/sync.test.ts`
+- UI: `src/pages/Savings.tsx`, การ์ดใน Dashboard, `ValueLineChart` ใน `components/charts.tsx`, `Sheet` ซ้อนกันได้
+- ยังไม่ได้ทำ: จัดลำดับกองด้วยมือ, export CSV เงินออม, undo ของนำเข้าสลิป
 
 ## 5. โปรโตคอล sync (สรุป — ฉบับเต็มดู `docs/PLAN-cloudflare-d1.md` หัวข้อ 4, 12, 13 และ `shared/schema.ts`)
 
@@ -182,7 +192,7 @@ npm run emulators                # Firebase Auth Emulator :9099 (ไม่ต้
 npm run dev:worker               # wrangler dev (Worker + D1 จำลอง) :8787
 npm run dev:emu                  # Vite --mode emulator :5173 (proxy /api → :8787, ใช้ .env.emulator)
 
-npm test                         # client (node + fake-indexeddb) + worker (workerd + D1) = 150 เทสต์
+npm test                         # client (node + fake-indexeddb) + worker (workerd + D1) = 184 เทสต์
 npm run typecheck                # tsc -b && tsc -p worker/tsconfig.json
 npm run build
 ```

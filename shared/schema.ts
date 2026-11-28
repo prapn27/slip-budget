@@ -2,7 +2,7 @@ import { z } from 'zod';
 
 /** สัญญา (contract) ของ /api/sync ที่ client และ Worker ใช้ร่วมกัน */
 
-export const TABLE_NAMES = ['accounts', 'groups', 'categories', 'transactions'] as const;
+export const TABLE_NAMES = ['accounts', 'groups', 'categories', 'transactions', 'pots', 'potEntries'] as const;
 export type TableName = (typeof TABLE_NAMES)[number];
 
 /** จำนวน mutation สูงสุดต่อ 1 request — จำกัดไว้เพราะ Workers แผนฟรีให้ใช้ query ได้ 50 ครั้งต่อ 1 invocation */
@@ -53,11 +53,43 @@ export const transactionData = z.object({
   createdAt: z.number().int().nonnegative()
 });
 
+/** กองเงินออม/สินทรัพย์ (เช่น ออมซื้อหุ้น ซื้อสลาก เงินเก็บฉุกเฉิน) — แยกจากรายรับรายจ่าย */
+export const potData = z.object({
+  name: z.string().trim().min(1).max(100),
+  icon: z.string().max(16),
+  color: z.string().max(20),
+  /** คำที่ใช้จับคู่กับ note บนสลิป (เหมือน keyword ของหมวด) */
+  keywords: z.array(z.string().trim().min(1).max(60)).max(100),
+  /** เป้าหมาย (บาท) — 0 = ไม่ตั้ง */
+  target: z.number().finite().min(0).max(1e10).default(0),
+  order
+});
+
+/**
+ * ความเคลื่อนไหวของกอง: in = ฝาก · out = ถอน · value = อัปเดตมูลค่าปัจจุบัน (เช่นราคาหุ้น/ทองเปลี่ยน)
+ * วันที่เป็น YYYY-MM-DD (ไม่มีเวลา) — ลำดับในวันเดียวกันใช้ createdAt
+ */
+export const potEntryData = z
+  .object({
+    potId: id,
+    kind: z.enum(['in', 'out', 'value']),
+    amount: z.number().finite().min(0).lt(1e10),
+    date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+    note: z.string().max(500).default(''),
+    source: z.enum(['manual', 'slip']).default('manual'),
+    slipRef: z.string().min(1).max(200).nullable().default(null),
+    bank: z.string().max(60).nullable().default(null),
+    createdAt: z.number().int().nonnegative()
+  })
+  .refine((v) => v.kind === 'value' || v.amount > 0, { path: ['amount'], message: 'ฝาก/ถอนต้องมากกว่า 0' });
+
 export const DATA_SCHEMAS = {
   accounts: accountData,
   groups: groupData,
   categories: categoryData,
-  transactions: transactionData
+  transactions: transactionData,
+  pots: potData,
+  potEntries: potEntryData
 } as const;
 
 export const mutationSchema = z.object({

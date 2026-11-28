@@ -1,6 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import { DATA_SCHEMAS, type TableName } from '../../shared/schema';
-import type { Account, Category, CategoryGroup, Transaction } from './types';
+import type { Account, Category, CategoryGroup, Pot, PotEntry, Transaction } from './types';
 
 export interface OutboxItem {
   seq?: number;
@@ -23,6 +23,8 @@ export class SlipDB extends Dexie {
   groups!: Table<CategoryGroup, string>;
   categories!: Table<Category, string>;
   transactions!: Table<Transaction, string>;
+  pots!: Table<Pot, string>;
+  potEntries!: Table<PotEntry, string>;
   /** การเปลี่ยนแปลงที่ยังไม่ได้ส่งขึ้น server (เรียงตาม seq) */
   outbox!: Table<OutboxItem, number>;
   /** rev: cursor ของการ sync · reloading: อยู่ระหว่างโหลดใหม่ทั้งหมด · bootstrapped */
@@ -38,6 +40,11 @@ export class SlipDB extends Dexie {
       outbox: '++seq, table, id',
       meta: 'key'
     });
+    // v2: เงินออม (ตารางใหม่ ว่างเปล่า — ข้อมูลเดิมไม่ถูกแตะ)
+    this.version(2).stores({
+      pots: 'id, order',
+      potEntries: 'id, potId, date, slipRef'
+    });
   }
 
   tableOf(name: TableName): Table<{ id: string }, string> {
@@ -45,7 +52,7 @@ export class SlipDB extends Dexie {
   }
 
   get dataTables() {
-    return [this.accounts, this.groups, this.categories, this.transactions] as const;
+    return [this.accounts, this.groups, this.categories, this.transactions, this.pots, this.potEntries] as const;
   }
 }
 

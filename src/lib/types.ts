@@ -47,3 +47,36 @@ export interface Transaction {
 }
 
 export type NewTransaction = Omit<Transaction, 'id'>;
+
+/** กองเงินออม/สินทรัพย์ (แยกจากรายรับรายจ่าย) เช่น ออมซื้อหุ้น ซื้อสลาก เงินเก็บฉุกเฉิน */
+export interface Pot {
+  id: string;
+  name: string;
+  icon: string;
+  color: string;
+  /** คำที่ใช้จับคู่กับ note บนสลิป */
+  keywords: string[];
+  /** เป้าหมาย (บาท) — 0 หรือไม่มี = ไม่ตั้ง */
+  target?: number;
+  order: number;
+}
+
+/** in = ฝาก · out = ถอน · value = อัปเดตมูลค่าปัจจุบัน (เช่นราคาหุ้น/ทอง) */
+export type PotEntryKind = 'in' | 'out' | 'value';
+
+export interface PotEntry {
+  id: string;
+  potId: string;
+  kind: PotEntryKind;
+  amount: number;
+  /** YYYY-MM-DD */
+  date: string;
+  note: string;
+  source: 'manual' | 'slip';
+  slipRef?: string | null;
+  bank?: string | null;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export type NewPotEntry = Omit<PotEntry, 'id'>;

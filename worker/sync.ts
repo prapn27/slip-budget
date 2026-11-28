@@ -9,7 +9,7 @@ import {
   type TableName,
   type WireRow
 } from '../shared/schema';
-import { SPECS } from './tables';
+import { SLIP_TABLES, SPECS } from './tables';
 
 type Row = Record<string, unknown>;
 
@@ -77,38 +77,42 @@ async function plan(db: D1Database, uid: string, muts: Mutation[], now: number) 
     else parsed.push({ index, m, data: r.data as Row });
   });
 
-  // กันสลิปซ้ำ: เทียบกับของเดิมใน DB และภายใน request เดียวกัน
-  const refs = [...new Set(parsed.filter((p) => p.m.table === 'transactions' && p.data?.slipRef).map((p) => p.data!.slipRef as string))];
-  const existing = new Map<string, string>();
-  if (refs.length) {
+  // กันสลิปซ้ำ: เทียบกับของเดิมใน DB และภายใน request เดียวกัน (แยกตามตารางที่มี slipRef — แต่ละตารางมี unique index ของตัวเอง)
+  const refsOf = (table: TableName) =>
+    [...new Set(parsed.filter((p) => p.m.table === table && p.data?.slipRef).map((p) => p.data!.slipRef as string))];
+  const existing = new Map<string, string>(); // key = `${table}:${slipRef}` → id ของรายการที่ถืออยู่
+  const lookups = SLIP_TABLES.map((t) => ({ t, refs: refsOf(t) })).filter((x) => x.refs.length);
+  if (lookups.length) {
+    // รวมเป็น query เดียว (UNION ALL) เพื่อประหยัดโควตา query ต่อ request
+    const sql = lookups
+      .map((x) => `SELECT '${x.t}' AS t, id, slip_ref FROM ${SPECS[x.t].table} WHERE user_id = ? AND deleted = 0 AND slip_ref IN (${x.refs.map(() => '?').join(',')})`)
+      .join(' UNION ALL ');
     const res = await db
-      .prepare(
-        `SELECT id, slip_ref FROM transactions WHERE user_id = ? AND deleted = 0 AND slip_ref IN (${refs.map(() => '?').join(',')})`
-      )
-      .bind(uid, ...refs)
-      .all<{ id: string; slip_ref: string }>();
-    for (const r of res.results) existing.set(r.slip_ref, r.id);
+      .prepare(sql)
+      .bind(...lookups.flatMap((x) => [uid, ...x.refs]))
+      .all<{ t: string; id: string; slip_ref: string }>();
+    for (const r of res.results) existing.set(`${r.t}:${r.slip_ref}`, r.id);
   }
   const claimed = new Map<string, string>();
-  const deletedEarlier = new Set<string>();
+  const deletedEarlier = new Set<string>(); // `${table}:${id}`
   const planned: Planned[] = [];
 
   for (const p of parsed) {
     const { index, m, data } = p;
     if (m.op === 'delete') {
-      if (m.table === 'transactions') deletedEarlier.add(m.id);
+      if (SLIP_TABLES.includes(m.table)) deletedEarlier.add(`${m.table}:${m.id}`);
       planned.push({ index, m, stmt: deleteStmt(db, uid, m.table, m, now) });
       continue;
     }
-    if (m.table === 'transactions' && data?.slipRef) {
-      const ref = data.slipRef as string;
-      const owner = existing.get(ref);
-      const taken = (owner && owner !== m.id && !deletedEarlier.has(owner)) || (claimed.has(ref) && claimed.get(ref) !== m.id);
+    if (SLIP_TABLES.includes(m.table) && data?.slipRef) {
+      const key = `${m.table}:${data.slipRef as string}`;
+      const owner = existing.get(key);
+      const taken = (owner && owner !== m.id && !deletedEarlier.has(`${m.table}:${owner}`)) || (claimed.has(key) && claimed.get(key) !== m.id);
       if (taken) {
         rejected.push({ index, id: m.id, table: m.table, reason: 'duplicate_slip' as RejectReason });
         continue;
       }
-      claimed.set(ref, m.id);
+      claimed.set(key, m.id);
     }
     planned.push({ index, m, stmt: upsertStmt(db, uid, m.table, m, data!, now) });
   }
@@ -164,7 +168,7 @@ export async function sync(db: D1Database, uid: string, req: SyncRequest, now = 
     });
 
     const currentRev = (results[readStart].results[0] as { rev: number }).rev;
-    const changes = { accounts: [], groups: [], categories: [], transactions: [] } as Record<TableName, WireRow[]>;
+    const changes = Object.fromEntries(TABLE_NAMES.map((n) => [n, [] as WireRow[]])) as Record<TableName, WireRow[]>;
     let cursor = currentRev;
     let more = false;
     TABLE_NAMES.forEach((name, i) => {

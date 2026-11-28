@@ -567,3 +567,151 @@ describe('ประสิทธิภาพและโควตา D1', () => {
     expect(prepared).toBeLessThanOrEqual(50);
   });
 });
+
+// ================= เงินออม (pots / potEntries) =================
+const potData = (over: Record<string, unknown> = {}) => ({
+  name: 'ออมซื้อหุ้น', icon: '📈', color: '#2f80e0', keywords: ['หุ้น', 'กองทุน'], target: 100000, order: 1, ...over
+});
+const entryData = (potId: string, over: Record<string, unknown> = {}) => ({
+  potId, kind: 'in', amount: 5000, date: '2026-11-28', note: 'งวดแรก', source: 'manual', slipRef: null, bank: null, createdAt: 1000, ...over
+});
+const upPot = (rid: string, t: number, over: Record<string, unknown> = {}) => up('pots', rid, potData(over), t);
+const upEntry = (rid: string, potId: string, t: number, over: Record<string, unknown> = {}) => up('potEntries', rid, entryData(potId, over), t);
+
+describe('เงินออม: กองและความเคลื่อนไหว', () => {
+  it('upsert กอง + ฝาก/ถอน/อัปเดตมูลค่า แล้วดึงกลับมาในรูป camelCase', async () => {
+    const u = uid();
+    const r = await sync(u, 0, [
+      upPot(id('pot', 1), 10),
+      upEntry(id('ent', 1), id('pot', 1), 11),
+      upEntry(id('ent', 2), id('pot', 1), 12, { kind: 'out', amount: 1000, note: '' }),
+      upEntry(id('ent', 3), id('pot', 1), 13, { kind: 'value', amount: 4500, date: '2026-11-29' })
+    ]);
+    expect(r.applied).toEqual([0, 1, 2, 3]);
+    expect(r.rejected).toEqual([]);
+    expect(r.changes.pots[0]).toMatchObject({ name: 'ออมซื้อหุ้น', icon: '📈', keywords: ['หุ้น', 'กองทุน'], target: 100000, order: 1, deleted: false });
+    const byId = Object.fromEntries(r.changes.potEntries.map((e) => [e.id, e]));
+    expect(byId[id('ent', 1)]).toMatchObject({ potId: id('pot', 1), kind: 'in', amount: 5000, date: '2026-11-28', note: 'งวดแรก', source: 'manual', slipRef: null });
+    expect(byId[id('ent', 2)]).toMatchObject({ kind: 'out', amount: 1000 });
+    expect(byId[id('ent', 3)]).toMatchObject({ kind: 'value', amount: 4500, date: '2026-11-29' });
+    // ตารางเดิมไม่ถูกแตะ และไม่ปนกับเงินออม
+    expect(r.changes.transactions).toEqual([]);
+  });
+
+  it('ข้อมูลผิดรูปแบบถูก reject (ชนิดไม่รู้จัก, ฝาก/ถอนยอด 0 หรือติดลบ, วันที่ผิด, id ผิด)', async () => {
+    const u = uid();
+    const p = id('pot', 1);
+    const r = await sync(u, 0, [
+      upEntry(id('ent', 1), p, 1, { kind: 'transfer' }),
+      upEntry(id('ent', 2), p, 1, { kind: 'in', amount: 0 }),
+      upEntry(id('ent', 3), p, 1, { kind: 'out', amount: -5 }),
+      upEntry(id('ent', 4), p, 1, { date: '28/11/2026' }),
+      upEntry(id('ent', 5), 'x y', 1),
+      upEntry(id('ent', 6), p, 1, { note: 'x'.repeat(501) }),
+      upEntry(id('ent', 7), p, 1, { kind: 'value', amount: 0 }), // มูลค่า 0 ได้ (เช่นหุ้นเป็น 0)
+      upPot(id('pot', 2), 1, { name: '   ' }),
+      upPot(id('pot', 3), 1, { target: -1 })
+    ]);
+    expect(r.rejected.map((x) => x.index)).toEqual([0, 1, 2, 3, 4, 5, 7, 8]);
+    expect(r.applied).toEqual([6]);
+  });
+
+  it('สลิปเดียวกันบันทึกเป็นเงินออมซ้ำไม่ได้ (ข้ามเครื่อง) แต่ใช้ซ้ำข้ามตารางไม่ถูกบล็อกฝั่ง server', async () => {
+    const u = uid();
+    const p = id('pot', 1);
+    await sync(u, 0, [upPot(p, 1), upEntry(id('ent', 1), p, 2, { source: 'slip', slipRef: '004:AAA' })]);
+    const dup = await sync(u, 0, [upEntry(id('ent', 2), p, 3, { source: 'slip', slipRef: '004:AAA' })]);
+    expect(dup.rejected).toEqual([{ index: 0, id: id('ent', 2), table: 'potEntries', reason: 'duplicate_slip' }]);
+    // ตารางรายการ (transactions) มี unique index ของตัวเอง — ฝั่ง client เป็นคนกันข้ามตาราง
+    const cross = await sync(u, 0, [upTx(id('tx', 1), 4, { source: 'slip', slipRef: '004:AAA' })]);
+    expect(cross.rejected).toEqual([]);
+  });
+
+  it('แก้ที่ใหม่กว่าชนะ (LWW) และลบแบบ soft delete ส่ง tombstone ให้เครื่องอื่น', async () => {
+    const u = uid();
+    const p = id('pot', 1);
+    const a = await sync(u, 0, [upPot(p, 10), upEntry(id('ent', 1), p, 11, { amount: 100 })]);
+    const lost = await sync(u, a.rev, [upEntry(id('ent', 1), p, 5, { amount: 1 })]); // เก่ากว่า
+    expect(lost.changes.potEntries[0].amount).toBe(100); // server ส่งค่าปัจจุบันกลับ
+    const d = await sync(u, a.rev, [del('potEntries', id('ent', 1), 50), del('pots', p, 51)]);
+    expect(d.changes.potEntries[0]).toMatchObject({ id: id('ent', 1), deleted: true });
+    expect(d.changes.pots[0]).toMatchObject({ id: p, deleted: true });
+    const fresh = await sync(u, 0);
+    expect(fresh.changes.pots).toEqual([]);
+    expect(fresh.changes.potEntries).toEqual([]);
+  });
+
+  it('ผู้ใช้คนอื่นมองไม่เห็นและเขียนทับกองของกันไม่ได้', async () => {
+    const [a, b] = [uid(), uid()];
+    await sync(a, 0, [upPot(id('pot', 1), 10, { name: 'ของ A' })]);
+    expect((await sync(b, 0)).changes.pots).toEqual([]);
+    await sync(b, 0, [upPot(id('pot', 1), 99, { name: 'ของ B' })]);
+    expect((await sync(a, 0)).changes.pots[0].name).toBe('ของ A');
+  });
+
+  it('purge ลบ tombstone เก่าของตารางเงินออมด้วย และเครื่องที่ตามไม่ทันได้ full reload', async () => {
+    const u = uid();
+    const p = id('pot', 1);
+    const a = await sync(u, 0, [upPot(p, 1), upEntry(id('ent', 1), p, 2)]);
+    await sync(u, a.rev, [del('potEntries', id('ent', 1), 20), del('pots', p, 21)]);
+    expect(await purgeTombstones(env.DB, Date.now() + 100 * 24 * 60 * 60 * 1000)).toBeGreaterThanOrEqual(2);
+    const left = await env.DB.prepare('SELECT (SELECT COUNT(*) FROM pots WHERE user_id = ?) AS p, (SELECT COUNT(*) FROM pot_entries WHERE user_id = ?) AS e').bind(u, u).first<{ p: number; e: number }>();
+    expect(left).toEqual({ p: 0, e: 0 });
+    expect((await sync(u, a.rev)).full).toBe(true);
+  });
+
+  it('query ของตารางใหม่ใช้ index ทั้งหมด', async () => {
+    const plan = async (sql: string, ...args: unknown[]) =>
+      (await env.DB.prepare(`EXPLAIN QUERY PLAN ${sql}`).bind(...args).all<{ detail: string }>()).results.map((r) => r.detail).join(' | ');
+    for (const t of ['pots', 'pot_entries']) {
+      const d = await plan(`SELECT * FROM ${t} WHERE user_id = ? AND rev > ? ORDER BY rev LIMIT 10`, 'u', 0);
+      expect(d, t).toMatch(/USING (COVERING )?INDEX/);
+      expect(d, t).not.toMatch(/SCAN/);
+    }
+    const slip = await plan(`SELECT id, slip_ref FROM pot_entries WHERE user_id = ? AND deleted = 0 AND slip_ref IN (?, ?)`, 'u', 'a', 'b');
+    expect(slip).toMatch(/ux_pot_entry_slip/);
+  });
+
+  it('กรณีแย่สุดข้าม 6 ตาราง (30 mutation มีสลิปในทั้งสองตารางที่เก็บ slipRef และแพ้ LWW ทุกตัว) ใช้ query ไม่เกิน 50', async () => {
+    const u = uid();
+    const P = id('pot', 1);
+    const G = id('grp', 1);
+    // 30 mutation กระจายทุกตารางอย่างละ ~5 (สลิปทั้งใน transactions และ potEntries)
+    const make = (t: number): unknown[] => {
+      const out: unknown[] = [];
+      for (let i = 0; i < MAX_MUTATIONS; i++) {
+        switch (i % 6) {
+          case 0: out.push(up('accounts', id('acc', i), { name: 'บัญชี', initialBalance: 0, color: '#fff', order: i }, t)); break;
+          case 1: out.push(up('groups', i === 1 ? G : id('grp', i), { name: 'กลุ่ม', type: 'expense', color: '#fff', order: i }, t)); break;
+          case 2: out.push(up('categories', id('cat', i), { name: 'หมวด', groupId: G, type: 'expense', icon: '🍚', keywords: [], budget: 0, order: i }, t)); break;
+          case 3: out.push(upTx(id('tx', i), t, { source: 'slip', slipRef: `tx-ref-${i}` })); break;
+          case 4: out.push(upPot(i === 4 ? P : id('pot', i), t)); break;
+          default: out.push(upEntry(id('ent', i), P, t, { source: 'slip', slipRef: `ent-ref-${i}` }));
+        }
+      }
+      return out;
+    };
+    await sync(u, 0, make(1000));
+    const cur = await sync(u, 0);
+
+    let prepared = 0;
+    const counting = new Proxy(env.DB, {
+      get(target, prop) {
+        if (prop === 'prepare') return (q: string) => (prepared++, target.prepare(q));
+        const v = Reflect.get(target, prop, target);
+        return typeof v === 'function' ? v.bind(target) : v;
+      }
+    });
+    const r = await app.request(
+      '/api/sync',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${await token(u)}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ since: cur.rev, mutations: make(5) }) // เวลาเก่ากว่า → แพ้ LWW ทุกตัว
+      },
+      { ...env, DB: counting }
+    );
+    expect(r.status).toBe(200);
+    expect(prepared).toBeLessThanOrEqual(50);
+  });
+});

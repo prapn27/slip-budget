@@ -6,6 +6,7 @@ import { EN } from './en';
 import { dateLabel, displayYear, money, monthLabel, monthLabelShort, monthNamesShort, parseYearInput } from './format';
 import { __setLangForTest, displayName, tr } from './i18n';
 import { SEED_NAMES_EN } from './seedNames';
+import { SUGGESTED_POTS } from './defaults';
 import { BANK_NAMES } from './slipParser';
 
 const src = path.resolve(import.meta.dirname, '..');
@@ -120,6 +121,7 @@ describe('tr / displayName', () => {
   it('ชื่อตั้งต้นทุกอัน (หมวด กลุ่ม บัญชี ธนาคาร) มีคำแปลอังกฤษ', () => {
     const names = [
       ...DEFAULT_ACCOUNTS.map((a) => a.name),
+      ...SUGGESTED_POTS.map((p) => p.name),
       ...DEFAULT_GROUPS.flatMap((g) => [g.name, ...g.categories.map((c) => c[0])]),
       ...BANK_NAMES
     ];

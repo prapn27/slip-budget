@@ -40,11 +40,13 @@ async function applyResponse(db: SlipDB, batch: OutboxItem[], res: SyncResponse,
     // 2) mutation ที่ถูกปฏิเสธ
     for (const r of res.rejected) {
       if (r.reason === 'duplicate_slip') {
-        const tx = await db.transactions.get(r.id);
-        await db.transactions.delete(r.id);
+        // ลบรายการซ้ำจากตารางที่ถูกปฏิเสธจริง (รายการรายรับรายจ่าย หรือความเคลื่อนไหวของเงินออม)
+        const table = db.tableOf(r.table);
+        const row = (await table.get(r.id)) as { amount?: number } | undefined;
+        await table.delete(r.id);
         notices.push(
-          tx
-            ? tr('สลิปนี้ถูกนำเข้าจากอีกเครื่องแล้ว จึงลบรายการซ้ำออก ({amount} บาท)', { amount: money(tx.amount) })
+          row?.amount != null
+            ? tr('สลิปนี้ถูกนำเข้าจากอีกเครื่องแล้ว จึงลบรายการซ้ำออก ({amount} บาท)', { amount: money(row.amount) })
             : tr('สลิปนี้ถูกนำเข้าจากอีกเครื่องแล้ว จึงลบรายการซ้ำออก')
         );
       } else {
@@ -70,7 +72,7 @@ async function applyResponse(db: SlipDB, batch: OutboxItem[], res: SyncResponse,
       const t = db.tableOf(name);
       const put: { id: string }[] = [];
       const del: string[] = [];
-      for (const row of res.changes[name]) {
+      for (const row of res.changes[name] ?? []) {
         if (pending.has(key(name, row.id))) continue;
         if (row.deleted) del.push(row.id);
         else put.push(fromWire(row));

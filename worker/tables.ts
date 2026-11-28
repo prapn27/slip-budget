@@ -6,6 +6,9 @@ export interface TableSpec {
   fields: { key: string; col: string; json?: boolean }[];
 }
 
+/** ตารางที่เก็บ slipRef และต้องกันสลิปซ้ำ (แต่ละตารางมี unique index ของตัวเอง) */
+export const SLIP_TABLES: TableName[] = ['transactions', 'potEntries'];
+
 export const SPECS: Record<TableName, TableSpec> = {
   accounts: {
     table: 'accounts',
@@ -35,6 +38,31 @@ export const SPECS: Record<TableName, TableSpec> = {
       { key: 'keywords', col: 'keywords', json: true },
       { key: 'budget', col: 'budget' },
       { key: 'order', col: 'ord' }
+    ]
+  },
+  pots: {
+    table: 'pots',
+    fields: [
+      { key: 'name', col: 'name' },
+      { key: 'icon', col: 'icon' },
+      { key: 'color', col: 'color' },
+      { key: 'keywords', col: 'keywords', json: true },
+      { key: 'target', col: 'target' },
+      { key: 'order', col: 'ord' }
+    ]
+  },
+  potEntries: {
+    table: 'pot_entries',
+    fields: [
+      { key: 'potId', col: 'pot_id' },
+      { key: 'kind', col: 'kind' },
+      { key: 'amount', col: 'amount' },
+      { key: 'date', col: 'date' },
+      { key: 'note', col: 'note' },
+      { key: 'source', col: 'source' },
+      { key: 'slipRef', col: 'slip_ref' },
+      { key: 'bank', col: 'bank' },
+      { key: 'createdAt', col: 'created_at' }
     ]
   },
   transactions: {

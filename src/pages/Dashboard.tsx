@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useData } from '../lib/store';
-import { monthKey, money } from '../lib/format';
+import { monthKey, money, toLocalDateTime } from '../lib/format';
+import { groupByPot, summarizeAll, summarizePot } from '../lib/savings';
 import { byGroup, inMonth, totals } from '../lib/stats';
 import { MonthPicker, TxRow } from '../components/ui';
 import { DonutWithLegend } from '../components/charts';
@@ -11,7 +12,7 @@ import { displayName, useI18n } from '../lib/i18n';
 
 export default function Dashboard() {
   const { tt } = useI18n();
-  const { transactions, categories, categoryById, groupById } = useData();
+  const { transactions, categories, categoryById, groupById, pots, potEntries } = useData();
   const [month, setMonth] = useState(monthKey(new Date()));
   const [edit, setEdit] = useState<Transaction | null>(null);
 
@@ -19,6 +20,12 @@ export default function Dashboard() {
   const sum = totals(monthTx);
   const uncategorized = transactions.filter((t) => !t.categoryId).length;
   const groupsSlices = byGroup(monthTx, 'expense', categoryById, groupById);
+  // เงินออมแยกจากรายรับรายจ่าย — แสดงยอดรวมเป็นการ์ดลัดไปหน้าเงินออม
+  const savingsTotal = useMemo(() => {
+    const byPot = groupByPot(potEntries);
+    const today = toLocalDateTime(new Date()).slice(0, 10);
+    return summarizeAll(pots.map((p) => summarizePot(p, byPot.get(p.id) ?? [], today)));
+  }, [pots, potEntries]);
 
   const budgets = categories
     .filter((c) => (c.budget ?? 0) > 0)
@@ -59,6 +66,19 @@ export default function Dashboard() {
       <Link className="banner" to="/import">
         <span>🧾</span>
         <span className="spacer">{tt('นำเข้าจากสลิปโอนเงิน')}</span>
+        <span>›</span>
+      </Link>
+
+      <Link className="banner" to="/savings">
+        <span>🏦</span>
+        {pots.length === 0 ? (
+          <span className="spacer">{tt('เริ่มจดเงินออม (หุ้น สลาก เงินฉุกเฉิน)')}</span>
+        ) : (
+          <span className="spacer">
+            {tt('เงินออมทั้งหมด')} <strong>{money(savingsTotal.value)}</strong>
+            <span className="small muted"> · {tt('{n} กอง', { n: pots.length })}</span>
+          </span>
+        )}
         <span>›</span>
       </Link>
 

@@ -11,6 +11,7 @@ import Reports from './pages/Reports';
 import Settings from './pages/Settings';
 import CategoriesAdmin from './pages/CategoriesAdmin';
 import Accounts from './pages/Accounts';
+import Savings from './pages/Savings';
 import Login from './pages/Login';
 import SetupNeeded from './pages/SetupNeeded';
 import { I18nProvider, useI18n } from './lib/i18n';
@@ -22,7 +23,8 @@ const TITLES: Record<string, string> = {
   '/reports': 'รายงาน', // i18n-key
   '/settings': 'ตั้งค่า', // i18n-key
   '/settings/categories': 'จัดการหมวดหมู่', // i18n-key
-  '/settings/accounts': 'บัญชี / กระเป๋าเงิน' // i18n-key
+  '/settings/accounts': 'บัญชี / กระเป๋าเงิน', // i18n-key
+  '/savings': 'เงินออม' // i18n-key
 };
 
 const NAV = [
@@ -42,12 +44,13 @@ function Shell() {
   if (!authReady) return <div className="center-screen muted">{tt('กำลังโหลด…')}</div>;
   if (!user) return <Login />;
 
-  const sub = loc.pathname.startsWith('/settings/');
+  // หน้าย่อย (มีปุ่มย้อนกลับ ไม่มีปุ่ม + เพิ่มรายการ): ตั้งค่าย่อย และเงินออม
+  const sub = loc.pathname.startsWith('/settings/') || loc.pathname === '/savings';
   return (
     <div className="app">
       <header className="topbar">
         <div className="row">
-          {sub && <NavLink to="/settings" className="icon-btn" aria-label={tt('กลับ')}>‹</NavLink>}
+          {sub && <NavLink to={loc.pathname === '/savings' ? '/' : '/settings'} className="icon-btn" aria-label={tt('กลับ')}>‹</NavLink>}
           <h1>{tt(TITLES[loc.pathname] ?? TITLES['/'])}</h1>
           {useEmulator && <span className="badge warn">emulator</span>}
         </div>
@@ -91,6 +94,7 @@ function Shell() {
           <Route path="/settings" element={<Settings />} />
           <Route path="/settings/categories" element={<CategoriesAdmin />} />
           <Route path="/settings/accounts" element={<Accounts />} />
+          <Route path="/savings" element={<Savings />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       )}

@@ -15,7 +15,7 @@ afterEach(async () => {
   for (const d of dbs.splice(0)) await d.delete();
 });
 
-const empty = () => ({ accounts: [], groups: [], categories: [], transactions: [] });
+const empty = () => ({ accounts: [], groups: [], categories: [], transactions: [], pots: [], potEntries: [] });
 const res = (over: Partial<SyncResponse> = {}, req?: SyncRequest): SyncResponse => ({
   rev: 1,
   applied: req ? req.mutations.map((_, i) => i) : [],
@@ -212,7 +212,75 @@ describe('syncUntilDone', () => {
   });
 });
 
+describe('เงินออม (pots / potEntries) ในตัว sync', () => {
+  const pot = (id: string, over: Record<string, unknown> = {}) => ({ id, name: 'ออมซื้อหุ้น', icon: '📈', color: '#2f80e0', keywords: ['หุ้น'], target: 0, order: 1, ...over });
+  const entry = (id: string, potId: string, over: Record<string, unknown> = {}) => ({
+    id, potId, kind: 'in', amount: 1000, date: '2026-11-28', note: '', source: 'manual', slipRef: null, bank: null, createdAt: 1, ...over
+  });
+
+  it('ใส่/ลบกองและความเคลื่อนไหวจาก server ลงฐานข้อมูลในเครื่อง โดยตัดฟิลด์ของ sync ออก', async () => {
+    const db = mkDb();
+    await db.potEntries.put(entry('ent-000002', 'pot-000001') as never);
+    await syncUntilDone(db, async () =>
+      res({
+        rev: 4,
+        changes: {
+          ...empty(),
+          pots: [wire('pot-000001', { ...pot('pot-000001', { target: 50000 }) })],
+          potEntries: [wire('ent-000001', { ...entry('ent-000001', 'pot-000001', { kind: 'value', amount: 1200 }) }), wire('ent-000002', {}, true)]
+        }
+      })
+    );
+    expect((await db.pots.get('pot-000001'))?.target).toBe(50000);
+    expect((await db.pots.get('pot-000001'))?.keywords).toEqual(['หุ้น']);
+    expect((await db.potEntries.get('ent-000001'))?.kind).toBe('value');
+    expect(await db.potEntries.get('ent-000002')).toBeUndefined(); // tombstone
+    expect(await db.potEntries.get('ent-000001')).not.toHaveProperty('rev');
+  });
+
+  it('ไม่ทับกองที่ยังมี mutation ค้างอยู่ และ full reload ล้างตารางเงินออมของที่ไม่มีของค้าง', async () => {
+    const db = mkDb();
+    await db.pots.bulkPut([pot('pot-keep001', { name: 'แก้ในเครื่อง' }), pot('pot-old0001')] as never);
+    await db.meta.put({ key: 'rev', value: 3 });
+    await db.outbox.add({ table: 'pots', id: 'pot-keep001', op: 'upsert', data: pickData('pots', pot('pot-keep001', { name: 'แก้ในเครื่อง' })), clientUpdatedAt: 5 });
+    let calls = 0;
+    await syncUntilDone(db, async (req) => {
+      calls++;
+      return calls === 1
+        ? res({ full: true, rev: 20, applied: [0], changes: { ...empty(), pots: [wire('pot-new0001', { ...pot('pot-new0001') })] } }, req)
+        : res({ rev: 21 }, req);
+    });
+    expect((await db.pots.toArray()).map((p) => p.id).sort()).toEqual(['pot-new0001']); // ของค้างถูกส่งขึ้นแล้ว (applied) จึงไม่ถูกกันไว้ในรอบ full
+  });
+
+  it('server เก่าที่ยังไม่รู้จักตารางใหม่ (ไม่ส่ง pots/potEntries กลับมา) ไม่ทำให้พัง', async () => {
+    const db = mkDb();
+    const legacy = { rev: 2, applied: [], rejected: [], full: false, more: false, changes: { accounts: [], groups: [], categories: [], transactions: [] } } as unknown as SyncResponse;
+    await expect(syncUntilDone(db, async () => legacy)).resolves.toBeDefined();
+    expect((await db.meta.get('rev'))?.value).toBe(2);
+  });
+
+  it('สลิปเงินออมซ้ำที่ server ปฏิเสธ → ลบรายการที่ซ้ำในเครื่องและแจ้งผู้ใช้', async () => {
+    const db = mkDb();
+    await db.potEntries.put(entry('ent-000001', 'pot-000001', { source: 'slip', slipRef: '004:AAA', amount: 5000 }) as never);
+    await db.outbox.add({ table: 'potEntries', id: 'ent-000001', op: 'upsert', data: pickData('potEntries', entry('ent-000001', 'pot-000001', { source: 'slip', slipRef: '004:AAA' })), clientUpdatedAt: 5 });
+    const out = await syncUntilDone(db, async () =>
+      res({ applied: [], rejected: [{ index: 0, id: 'ent-000001', table: 'potEntries', reason: 'duplicate_slip' }] })
+    );
+    expect(await db.potEntries.get('ent-000001')).toBeUndefined();
+    expect(out.notices).toHaveLength(1);
+    expect(await db.outbox.count()).toBe(0);
+  });
+});
+
 describe('pickData', () => {
+  it('กองและความเคลื่อนไหวของเงินออมเลือกเฉพาะฟิลด์ที่ server รับ', () => {
+    expect(Object.keys(pickData('pots', { id: 'x', name: 'n', icon: 'i', color: 'c', keywords: [], target: 1, order: 1, junk: 1 })).sort()).toEqual(['color', 'icon', 'keywords', 'name', 'order', 'target']);
+    expect(Object.keys(pickData('potEntries', { id: 'x', potId: 'p', kind: 'in', amount: 1, date: 'd', note: '', source: 'manual', slipRef: null, bank: null, createdAt: 1, updatedAt: 2 })).sort()).toEqual(
+      ['amount', 'bank', 'createdAt', 'date', 'kind', 'note', 'potId', 'slipRef', 'source']
+    );
+  });
+
   it('เลือกเฉพาะฟิลด์ที่ server รับ', () => {
     const d = pickData('transactions', { ...tx('tx-000001'), updatedAt: 5, junk: 'x', rev: 3 });
     expect(Object.keys(d).sort()).toEqual(

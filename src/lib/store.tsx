@@ -7,7 +7,9 @@ import { getAuthInstance, isConfigured } from './firebase';
 import { makeApi } from './api';
 import { dbName, newId, nextTs, pickData, SlipDB } from './localdb';
 import { syncUntilDone } from './sync';
-import type { Account, Category, CategoryGroup, NewTransaction, Transaction } from './types';
+import type { Account, Category, CategoryGroup, NewPotEntry, NewTransaction, Pot, PotEntry, Transaction } from './types';
+import { SUGGESTED_POTS } from './defaults';
+import { normalizeText } from './categorize';
 import { tr } from './i18n';
 
 /**
@@ -40,12 +42,16 @@ interface DataState {
   groups: CategoryGroup[];
   categories: Category[];
   transactions: Transaction[];
+  /** กองเงินออม/สินทรัพย์ (แยกจากรายรับรายจ่าย) */
+  pots: Pot[];
+  potEntries: PotEntry[];
 }
 
 interface DataApi extends DataState {
   categoryById: Map<string, Category>;
   groupById: Map<string, CategoryGroup>;
   accountById: Map<string, Account>;
+  potById: Map<string, Pot>;
   addTransaction(t: NewTransaction): void;
   addTransactions(ts: NewTransaction[]): void;
   updateTransaction(id: string, patch: Partial<Transaction>): void;
@@ -58,7 +64,16 @@ interface DataApi extends DataState {
   deleteGroup(id: string): void;
   saveCategory(c: Omit<Category, 'id'> & { id?: string }): void;
   deleteCategory(id: string): void;
-  reorder(kind: 'groups' | 'categories' | 'accounts', ids: string[]): void;
+  reorder(kind: 'groups' | 'categories' | 'accounts' | 'pots', ids: string[]): void;
+  savePot(p: Omit<Pot, 'id'> & { id?: string }): void;
+  /** ลบกองพร้อมความเคลื่อนไหวทั้งหมดของกองนั้น (เลิกทำได้ทั้งก้อน) */
+  deletePot(id: string): void;
+  /** เพิ่มกองแนะนำที่ยังไม่มี (เทียบจากชื่อ) */
+  addSuggestedPots(): void;
+  addPotEntry(e: NewPotEntry): void;
+  addPotEntries(es: NewPotEntry[]): void;
+  updatePotEntry(id: string, patch: Partial<PotEntry>): void;
+  deletePotEntry(id: string): void;
   bulkSetCategory(updates: { id: string; categoryId: string; type: Transaction['type'] }[]): void;
   retrySync(): void;
   dismissNotice(): void;
@@ -249,6 +264,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
     [db],
     [] as Transaction[]
   );
+  const pots = useLiveQuery(() => (db ? db.pots.orderBy('order').toArray() : []), [db], [] as Pot[]);
+  const potEntries = useLiveQuery(() => (db ? db.potEntries.orderBy('date').reverse().toArray() : []), [db], [] as PotEntry[]);
   const pendingCount = useLiveQuery(() => (db ? db.outbox.count() : 0), [db], 0);
 
   // ---------- การเขียน ----------
@@ -264,21 +281,30 @@ export function DataProvider({ children }: { children: ReactNode }) {
     const nextOrder = (items: { order: number }[]) => items.reduce((m, i) => Math.max(m, i.order ?? 0), 0) + 1;
 
     /** กู้คืนรายการที่ลบ: เขียนกลับด้วยข้อมูลเดิมและเวลาแก้ที่ใหม่กว่า (server จึงทำให้กลับมาจาก tombstone) */
-    const restore = (rows: Transaction[]) => {
-      w(async () => rows.map((r) => upsert('transactions', { ...r, updatedAt: Date.now() })));
-      showToast(tr('กู้คืน {n} รายการแล้ว', { n: rows.length }), undefined, 3000);
+    const restoreRows = (snaps: { table: TableName; row: Row }[]) => {
+      w(async () => snaps.map((x) => upsert(x.table, { ...x.row, updatedAt: Date.now() })));
+      showToast(tr('กู้คืน {n} รายการแล้ว', { n: snaps.length }), undefined, 3000);
     };
-    const del = (ids: string[]) => {
+    /**
+     * ลบแถวจากหลายตารางในธุรกรรมเดียว แล้วแสดงแถบ "เลิกทำ" — เก็บแถวเดิมไว้เขียนกลับตอนเลิกทำ
+     * message รับจำนวนแถวที่ลบจริง
+     */
+    const deleteWithUndo = (groups: { table: TableName; ids: string[] }[], message: (n: number) => string) => {
       const d = dbRef.current;
-      if (!d || !ids.length) return;
+      if (!d || !groups.some((g) => g.ids.length)) return;
       (async () => {
-        const rows = (await d.transactions.bulkGet(ids)).filter((r): r is Transaction => Boolean(r));
-        if (!rows.length) return;
-        await writeOps(d, rows.map((r) => remove('transactions', r.id)));
-        showToast(tr('ลบ {n} รายการแล้ว', { n: rows.length }), () => restore(rows));
+        const snaps: { table: TableName; row: Row }[] = [];
+        for (const g of groups) {
+          const rows = await d.tableOf(g.table).bulkGet(g.ids);
+          rows.forEach((row) => row && snaps.push({ table: g.table, row: row as Row }));
+        }
+        if (!snaps.length) return;
+        await writeOps(d, snaps.map((x) => remove(x.table, x.row.id)));
+        showToast(message(snaps.length), () => restoreRows(snaps));
         scheduleSync();
       })().catch(fail);
     };
+    const del = (ids: string[]) => deleteWithUndo([{ table: 'transactions', ids }], (n) => tr('ลบ {n} รายการแล้ว', { n }));
 
     return {
       user,
@@ -294,9 +320,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
       groups,
       categories,
       transactions,
+      pots,
+      potEntries,
       categoryById: new Map(categories.map((c) => [c.id, c])),
       groupById: new Map(groups.map((g) => [g.id, g])),
       accountById: new Map(accounts.map((a) => [a.id, a])),
+      potById: new Map(pots.map((p) => [p.id, p])),
 
       addTransaction(t) {
         w(async () => {
@@ -375,6 +404,62 @@ export function DataProvider({ children }: { children: ReactNode }) {
         });
       },
 
+      savePot(p) {
+        w(async (d) => {
+          const cur = p.id ? await d.pots.get(p.id) : undefined;
+          const order = p.order || cur?.order || nextOrder(await d.pots.toArray());
+          return [upsert('pots', { ...cur, ...p, id: p.id ?? newId(), order })];
+        });
+      },
+      deletePot(id) {
+        const d = dbRef.current;
+        if (!d) return;
+        d.potEntries
+          .where('potId')
+          .equals(id)
+          .primaryKeys()
+          .then((entryIds) =>
+            deleteWithUndo(
+              [
+                { table: 'potEntries', ids: entryIds },
+                { table: 'pots', ids: [id] }
+              ],
+              (n) => tr('ลบกองและความเคลื่อนไหว {n} รายการแล้ว', { n: Math.max(0, n - 1) })
+            )
+          )
+          .catch(fail);
+      },
+      addSuggestedPots() {
+        w(async (d) => {
+          const have = new Set((await d.pots.toArray()).map((x) => normalizeText(x.name)));
+          let order = nextOrder(await d.pots.toArray());
+          return SUGGESTED_POTS.filter((x) => !have.has(normalizeText(x.name))).map((x) =>
+            upsert('pots', { ...x, id: newId(), target: 0, order: order++ })
+          );
+        });
+      },
+      addPotEntry(e) {
+        w(async () => {
+          const now = Date.now();
+          return [upsert('potEntries', { ...e, id: newId(), createdAt: now, updatedAt: now })];
+        });
+      },
+      addPotEntries(es) {
+        w(async () => {
+          const now = Date.now();
+          return es.map((e) => upsert('potEntries', { ...e, id: newId(), createdAt: now, updatedAt: now }));
+        });
+      },
+      updatePotEntry(id, patch) {
+        w(async (d) => {
+          const cur = await d.potEntries.get(id);
+          return cur ? [upsert('potEntries', { ...cur, ...patch, id, updatedAt: Date.now() })] : [];
+        });
+      },
+      deletePotEntry(id) {
+        deleteWithUndo([{ table: 'potEntries', ids: [id] }], () => tr('ลบรายการเงินออมแล้ว'));
+      },
+
       reorder(kind, ids) {
         w(async (d) => {
           const table: TableName = kind;
@@ -422,7 +507,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         await fbSignOut(getAuthInstance());
       }
     };
-  }, [user, authReady, loaded, online, pendingCount, syncing, syncError, notice, toast, accounts, groups, categories, transactions, scheduleSync, runSync, showToast]);
+  }, [user, authReady, loaded, online, pendingCount, syncing, syncError, notice, toast, accounts, groups, categories, transactions, pots, potEntries, scheduleSync, runSync, showToast]);
 
   return <Ctx.Provider value={api}>{children}</Ctx.Provider>;
 }

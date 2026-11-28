@@ -4,15 +4,22 @@ import { displayYear, monthKey, monthLabel, monthNamesShort, parseYearInput, shi
 import type { Transaction, TxType } from '../lib/types';
 import { displayName, useI18n } from '../lib/i18n';
 
+/** ป็อปอัพที่เปิดอยู่ (ชั้นบนสุดคือตัวท้าย) — ใช้ให้ Esc ปิดเฉพาะชั้นบนสุด และล็อกการเลื่อนหน้าจนกว่าจะปิดครบทุกชั้น */
+const sheetStack: symbol[] = [];
+
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
   const { tt } = useI18n();
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const me = Symbol('sheet');
+    sheetStack.push(me);
+    const k = (e: KeyboardEvent) => e.key === 'Escape' && sheetStack[sheetStack.length - 1] === me && onClose();
     window.addEventListener('keydown', k);
     document.body.style.overflow = 'hidden';
     return () => {
       window.removeEventListener('keydown', k);
-      document.body.style.overflow = '';
+      const i = sheetStack.indexOf(me);
+      if (i >= 0) sheetStack.splice(i, 1);
+      if (!sheetStack.length) document.body.style.overflow = '';
     };
   }, [onClose]);
   return (

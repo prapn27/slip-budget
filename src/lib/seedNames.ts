@@ -40,6 +40,10 @@ export const SEED_NAMES_EN: Record<string, string> = {
   'โบนัส': 'Bonus',
   'รายได้เสริม': 'Side income',
   'รายได้อื่น': 'Other income',
+  // กองเงินออมแนะนำ
+  'ออมซื้อหุ้น': 'Stock savings',
+  'ซื้อสลาก': 'Lottery tickets',
+  'เงินเก็บฉุกเฉิน': 'Emergency fund',
   // ธนาคาร (ชื่อที่ตัวอ่านสลิปคืนค่า)
   'กรุงเทพ': 'Bangkok Bank',
   'กสิกรไทย': 'Kasikornbank',
